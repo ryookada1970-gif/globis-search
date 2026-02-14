@@ -1,0 +1,292 @@
+
+import React, { useState, useMemo } from 'react';
+import { extractCurriculumData } from './services/geminiService';
+import { Subject, GroundingSource } from './types';
+import SubjectCard from './components/SubjectCard';
+import * as XLSX from 'xlsx';
+
+// Defined canonical order for Globis categories
+const CATEGORY_ORDER = [
+  "思考・戦略・マーケティング",
+  "組織・人事・リーダーシップ",
+  "会計・財務",
+  "テクノベート",
+  "志・創造",
+  "グローバル"
+];
+
+const App: React.FC = () => {
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [sources, setSources] = useState<GroundingSource[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('クリティカル・シンキング, 経営戦略, マーケティング, リーダーシップ, アカウンティング');
+  const [sortByCategory, setSortByCategory] = useState(true);
+
+  const handleFetch = async () => {
+    if (!searchQuery.trim()) return;
+    setIsLoading(true);
+    setError(null);
+    try {
+      const result = await extractCurriculumData(searchQuery);
+      if (result.subjects.length === 0) {
+        throw new Error("指定された科目の情報が見つかりませんでした。サイトの構造が変更されているか、科目名が正しくない可能性があります。");
+      }
+      setSubjects(prev => {
+        const existingNames = new Set(prev.map(s => s.name));
+        const newOnes = result.subjects.filter(s => !existingNames.has(s.name));
+        return [...prev, ...newOnes];
+      });
+      setSources(prev => {
+        const existingUris = new Set(prev.map(s => s.uri));
+        const newOnes = result.sources.filter(s => !existingUris.has(s.uri));
+        return [...prev, ...newOnes];
+      });
+    } catch (err: any) {
+      setError(err.message || 'データの取得に失敗しました。');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const clearData = () => {
+    setSubjects([]);
+    setSources([]);
+    setError(null);
+  };
+
+  // Memoized sorting logic
+  const sortedSubjects = useMemo(() => {
+    const list = [...subjects];
+    if (sortByCategory) {
+      list.sort((a, b) => {
+        const orderA = CATEGORY_ORDER.findIndex(cat => a.category.includes(cat));
+        const orderB = CATEGORY_ORDER.findIndex(cat => b.category.includes(cat));
+        
+        if (orderA !== orderB) {
+          if (orderA === -1) return 1;
+          if (orderB === -1) return -1;
+          return orderA - orderB;
+        }
+        return a.name.localeCompare(b.name, 'ja');
+      });
+    }
+    return list;
+  }, [subjects, sortByCategory]);
+
+  const exportToExcel = () => {
+    if (sortedSubjects.length === 0) return;
+
+    // Prepare header row
+    const headers = ['カテゴリ', '科目名', 'Day 1 テーマ', 'Day 1 ケース', 'Day 2 テーマ', 'Day 2 ケース', 'Day 3 テーマ', 'Day 3 ケース', 'Day 4 テーマ', 'Day 4 ケース', 'Day 5 テーマ', 'Day 5 ケース', 'Day 6 テーマ', 'Day 6 ケース'];
+    
+    const rows = sortedSubjects.map(s => {
+      const rowData: (string | number)[] = [s.category, s.name];
+      
+      // Add Day 1-6 columns (2 columns per day: Theme and Case)
+      for (let i = 1; i <= 6; i++) {
+        const session = s.sessions.find(sess => sess.day === i);
+        rowData.push(session?.theme || '-');
+        rowData.push(session?.caseName || '-');
+      }
+      return rowData;
+    });
+
+    // Create worksheet
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "GlobisCurriculum");
+    
+    // Auto-size columns (rough approximation)
+    worksheet['!cols'] = [
+      { wch: 20 }, // Category
+      { wch: 25 }, // Subject
+      ...Array(12).fill({ wch: 35 }) // Days
+    ];
+
+    XLSX.writeFile(workbook, `Globis_Curriculum_List_${new Date().toISOString().split('T')[0]}.xlsx`);
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FA] pb-20 font-sans text-gray-800">
+      {/* Header */}
+      <header className="bg-white border-b border-gray-200 sticky top-0 z-50 shadow-sm">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-[#A6192E] rounded flex items-center justify-center shadow-inner">
+              <span className="text-white font-serif font-bold text-xl">G</span>
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-gray-900 leading-tight">Globis Curriculum Explorer</h1>
+              <p className="text-[10px] text-gray-400 font-medium uppercase tracking-widest">MBA Curriculum Data Extraction Tool</p>
+            </div>
+          </div>
+          <button 
+            onClick={clearData}
+            className="text-gray-400 hover:text-[#A6192E] text-xs font-bold transition-colors uppercase tracking-wider"
+          >
+            Clear All
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-10">
+        {/* Instruction Section */}
+        <div className="mb-8 text-center max-w-2xl mx-auto">
+          <h2 className="text-2xl font-bold text-gray-900 mb-2">カリキュラム情報を一覧化</h2>
+          <p className="text-gray-600 text-sm leading-relaxed">
+            グロービス経営大学院の公式サイトから最新のシラバス情報を取得します。<br/>
+            科目名を入力して「データ抽出」をクリックしてください。
+          </p>
+        </div>
+
+        {/* Search Panel */}
+        <div className="bg-white rounded-3xl p-8 shadow-xl shadow-gray-200/50 border border-gray-100 mb-10">
+          <div className="flex flex-col gap-6">
+            <div className="flex-1">
+              <label className="block text-xs font-bold text-gray-400 uppercase mb-2 tracking-widest px-1">Subjects to Search</label>
+              <textarea 
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="例: クリティカル・シンキング, マーケティング, 経営戦略..."
+                rows={2}
+                className="w-full border border-gray-200 rounded-2xl px-5 py-4 focus:ring-4 focus:ring-[#A6192E]/10 focus:border-[#A6192E] outline-none text-base transition-all resize-none bg-gray-50"
+              />
+            </div>
+            
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+              <div className="flex items-center gap-6 px-1">
+                <label className="flex items-center gap-3 cursor-pointer group">
+                  <div className="relative flex items-center">
+                    <input 
+                      type="checkbox" 
+                      checked={sortByCategory} 
+                      onChange={(e) => setSortByCategory(e.target.checked)}
+                      className="peer h-5 w-5 cursor-pointer appearance-none rounded-md border border-gray-300 transition-all checked:border-[#A6192E] checked:bg-[#A6192E]"
+                    />
+                    <svg className="absolute h-3.5 w-3.5 text-white opacity-0 peer-checked:opacity-100 left-[3px] pointer-events-none" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  </div>
+                  <span className="text-sm font-bold text-gray-600 group-hover:text-gray-900 transition-colors">分類順に並べ替え</span>
+                </label>
+              </div>
+
+              <button
+                onClick={handleFetch}
+                disabled={isLoading}
+                className={`w-full sm:w-auto px-10 py-4 rounded-2xl font-black text-sm uppercase tracking-widest text-white transition-all transform active:scale-95 shadow-lg ${
+                  isLoading ? 'bg-gray-300 cursor-not-allowed' : 'bg-[#A6192E] hover:bg-[#8B1527] shadow-[#A6192E]/20'
+                }`}
+              >
+                {isLoading ? (
+                  <span className="flex items-center justify-center gap-3">
+                    <svg className="animate-spin h-5 w-5 text-white" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none"></circle>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                    Extracting...
+                  </span>
+                ) : 'データ抽出を実行'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Action Bar */}
+        {subjects.length > 0 && (
+          <div className="flex flex-col sm:flex-row items-center justify-between mb-8 px-2 gap-4">
+            <h3 className="text-sm font-bold text-gray-400 uppercase tracking-[0.2em]">
+              Results: <span className="text-gray-900 ml-1">{subjects.length} Subjects</span>
+            </h3>
+            <button
+              onClick={exportToExcel}
+              className="flex items-center gap-2 bg-[#1D6F42] hover:bg-[#155231] text-white px-6 py-3 rounded-xl text-xs font-black shadow-lg shadow-green-900/10 transition-all active:scale-95 uppercase tracking-widest"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              </svg>
+              Excelファイルで書き出し
+            </button>
+          </div>
+        )}
+
+        {/* Error State */}
+        {error && (
+          <div className="bg-red-50 border border-red-100 rounded-2xl p-6 mb-10 flex items-start gap-4">
+            <div className="bg-red-100 p-2 rounded-lg">
+              <svg className="h-5 w-5 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </div>
+            <div>
+              <p className="text-sm font-bold text-red-900 mb-1">エラーが発生しました</p>
+              <p className="text-sm text-red-700 leading-relaxed">{error}</p>
+            </div>
+          </div>
+        )}
+
+        {/* Grid Results */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+          {sortedSubjects.map((subject, idx) => (
+            <SubjectCard key={`${subject.name}-${idx}`} subject={subject} />
+          ))}
+        </div>
+
+        {/* Empty State */}
+        {subjects.length === 0 && !isLoading && !error && (
+          <div className="text-center py-32 bg-white rounded-[40px] border border-gray-100 shadow-sm">
+            <div className="w-20 h-20 bg-gray-50 rounded-full flex items-center justify-center mx-auto mb-6">
+              <svg className="h-10 w-10 text-gray-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+              </svg>
+            </div>
+            <h3 className="text-xl font-bold text-gray-900 mb-2">No data yet</h3>
+            <p className="text-gray-400 text-sm max-w-xs mx-auto">
+              検索条件を入力して「データ抽出を実行」ボタンを押すと、カリキュラムがここに表示されます。
+            </p>
+          </div>
+        )}
+
+        {/* Sources Footer */}
+        {sources.length > 0 && (
+          <div className="mt-20 pt-10 border-t border-gray-200">
+            <h4 className="text-[10px] font-black text-gray-400 uppercase tracking-[0.3em] mb-6 text-center">
+              Data Sources (Grounding)
+            </h4>
+            <div className="flex flex-wrap justify-center gap-6">
+              {sources.map((source, idx) => (
+                <a 
+                  key={idx}
+                  href={source.uri} 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  className="text-xs font-bold text-gray-500 hover:text-[#A6192E] flex items-center gap-2 transition-colors bg-white px-4 py-2 rounded-full border border-gray-100 shadow-sm"
+                >
+                  <span className="truncate max-w-[200px]">{source.title}</span>
+                  <svg className="w-3 h-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                  </svg>
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Floating Action Hint */}
+      {subjects.length > 2 && (
+        <div className="fixed bottom-8 right-8">
+          <button 
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            className="w-14 h-14 bg-white rounded-full shadow-2xl border border-gray-100 flex items-center justify-center text-gray-400 hover:text-[#A6192E] transition-all transform hover:scale-110 active:scale-90 group"
+          >
+            <svg className="w-6 h-6 group-hover:-translate-y-1 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 10l7-7m0 0l7 7m-7-7v18" />
+            </svg>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;
